@@ -1,43 +1,96 @@
-name: Scarica Registri Comune e Anno
+name: Scarica Registro da Manifest IIIF
 
 on:
   workflow_dispatch:
     inputs:
-      comune:
-        description: 'Nome del Comune (es. Atena Lucana, Sala Consilina)'
+      manifest_url:
+        description: 'URL del Manifest IIIF (es. https://dam-antenati.cultura.gov.it/.../manifest)'
         required: true
         type: string
-      anno:
-        description: 'Anno di interesse (es. 1809, 1886)'
+      nome_file:
+        description: 'Nome del file PDF finale (senza estensione)'
         required: true
+        default: 'registro_antenati'
         type: string
 
 jobs:
-  run-download:
+  download-and-build-pdf:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Configura Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Installa dipendenze e browser Chromium
+      - name: Installa dipendenze
         run: |
-          pip install --upgrade antenati pillow img2pdf requests playwright
-          playwright install --with-deps chromium
+          pip install --upgrade antenati pillow img2pdf
 
-      - name: Esegui elaborazione registri
+      - name: Esegui download del registro tramite IIIF
         run: |
-          python scarica.py "${{ inputs.comune }}" "${{ inputs.anno }}"
+          antenati "${{ inputs.manifest_url }}"
 
-      - name: Carica PDF generati come Artifact
+      - name: Ottimizza e compila PDF (< 100MB)
+        run: |
+          python - << 'EOF'
+          import os
+          import shutil
+          from pathlib import Path
+          from PIL import Image
+          import img2pdf
+
+          # Individua la cartella creata dal tool antenati
+          subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
+          if not subdirs:
+              raise SystemExit("Nessuna cartella di download trovata.")
+
+          cartella_registro = max(subdirs, key=lambda d: d.stat().st_mtime)
+          immagini_path = sorted(list(cartella_registro.glob("*.jpg")))
+          
+          if not immagini_path:
+              raise SystemExit("Nessuna immagine trovata nella cartella.")
+
+          totale = len(immagini_path)
+          print(f"[*] Ottimizzazione di {totale} pagine...")
+          
+          cartella_opt = Path("temp_ottimizzate")
+          cartella_opt.mkdir(exist_ok=True)
+          
+          files_ottimizzati = []
+          MAX_WIDTH = 1600  # Dimensione ideale per nitidezza e peso contenuto
+
+          for i, img_path in enumerate(immagini_path, 1):
+              with Image.open(img_path) as img:
+                  # Conversione in scala di grigi: dimezza istantaneamente il peso
+                  img_conv = img.convert("L")
+                  
+                  if img_conv.width > MAX_WIDTH:
+                      w_percent = MAX_WIDTH / float(img_conv.width)
+                      h_size = int(float(img_conv.height) * float(w_percent))
+                      img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
+                  
+                  out_path = cartella_opt / f"pag_{i:04d}.jpg"
+                  img_conv.save(out_path, "JPEG", quality=72, optimize=True, progressive=True)
+                  files_ottimizzati.append(str(out_path))
+
+          nome_pdf = "${{ inputs.nome_file }}.pdf"
+          print(f"[*] Assemblaggio PDF: {nome_pdf}...")
+
+          with open(nome_pdf, "wb") as f:
+              f.write(img2pdf.convert(files_ottimizzati))
+
+          peso_mb = os.path.getsize(nome_pdf) / (1024 * 1024)
+          print(f"[✓] Completato con successo! Dimensione finale: {peso_mb:.2f} MB")
+
+          # Pulizia file temporanei
+          shutil.rmtree(cartella_opt, ignore_errors=True)
+          shutil.rmtree(cartella_registro, ignore_errors=True)
+          EOF
+
+      - name: Salva il PDF come Artifact scaricabile
         uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: Registri_${{ inputs.comune }}_${{ inputs.anno }}
-          path: output_pdf/*.pdf
+          name: ${{ inputs.nome_file }}
+          path: ${{ inputs.nome_file }}.pdf
           retention-days: 7
