@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       registro_url:
-        description: 'URL della pagina del registro (es. https://antenati.cultura.gov.it/ark:/...)'
+        description: 'URL del registro (es. URL IIIF manifest o link del registro)'
         required: true
         type: string
       nome_file:
@@ -23,42 +23,65 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Installa antenati e img2pdf
+      - name: Installa dipendenze
         run: |
-          pip install --upgrade antenati img2pdf
+          pip install --upgrade antenati pillow
 
       - name: Esegui download del registro
         run: |
-          # Scarica il registro dall'URL inserito
           antenati "${{ inputs.registro_url }}"
 
-      - name: Compila le immagini in un unico PDF
+      - name: Compila e ottimizza il PDF (< 100MB)
         run: |
           python - << 'EOF'
           import os
           from pathlib import Path
-          import img2pdf
+          from PIL import Image
 
-          # Individua la cartella generata da antenati (la più recente creata nel workspace)
+          # Individua la directory scaricata da antenati
           subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
           if not subdirs:
               raise SystemExit("Nessuna cartella di download trovata.")
 
           cartella_registro = max(subdirs, key=lambda d: d.stat().st_mtime)
-          print(f"Cartella trovata: {cartella_registro}")
+          immagini_path = sorted(list(cartella_registro.glob("*.jpg")))
+          
+          if not immagini_path:
+              raise SystemExit("Nessuna immagine trovata.")
 
-          # Prende tutti i JPG scaricati in ordine alfabetico/numerico
-          immagini = sorted(list(cartella_registro.glob("*.jpg")))
-          if not immagini:
-              raise SystemExit("Nessun file immagine JPG trovato.")
+          print(f"Ottimizzazione di {len(immagini_path)} pagine...")
+          
+          cartella_opt = Path("temp_ottimizzate")
+          cartella_opt.mkdir(exist_ok=True)
+          
+          immagini_ottimizzate = []
+          MAX_WIDTH = 2000  # Larghezza ideale per mantenere leggibile la grafia riducendo il peso
+
+          for i, img_path in enumerate(immagini_path, 1):
+              with Image.open(img_path) as img:
+                  img_conv = img.convert("RGB")
+                  
+                  if img_conv.width > MAX_WIDTH:
+                      w_percent = MAX_WIDTH / float(img_conv.width)
+                      h_size = int(float(img_conv.height) * float(w_percent))
+                      img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
+                  
+                  out_path = cartella_opt / f"opt_{i:04d}.jpg"
+                  img_conv.save(out_path, "JPEG", quality=75, optimize=True)
+                  immagini_ottimizzate.append(out_path)
 
           nome_pdf = "${{ inputs.nome_file }}.pdf"
-          print(f"Compilazione di {len(immagini)} pagine in {nome_pdf}...")
+          print(f"Assemblaggio PDF in corso: {nome_pdf}...")
 
-          with open(nome_pdf, "wb") as f:
-              f.write(img2pdf.convert([str(p) for p in immagini]))
+          pil_imgs = [Image.open(p) for p in immagini_ottimizzate]
+          pil_imgs[0].save(
+              nome_pdf,
+              save_all=True,
+              append_images=pil_imgs[1:]
+          )
 
-          print("PDF creato con successo!")
+          peso_mb = os.path.getsize(nome_pdf) / (1024 * 1024)
+          print(f"PDF generato con successo! Dimensione finale: {peso_mb:.2f} MB")
           EOF
 
       - name: Salva il PDF come Artifact scaricabile
