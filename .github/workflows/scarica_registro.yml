@@ -1,20 +1,19 @@
-name: Scarica Registro Antenati in PDF
+name: Scarica Registri Comune e Anno
 
 on:
   workflow_dispatch:
     inputs:
-      registro_url:
-        description: 'URL del registro (es. URL IIIF manifest o link del registro)'
+      comune:
+        description: 'Nome del Comune (es. Sala Consilina)'
         required: true
         type: string
-      nome_file:
-        description: 'Nome del file PDF finale (senza estensione)'
+      anno:
+        description: 'Anno di interesse (es. 1886)'
         required: true
-        default: 'registro_antenati'
         type: string
 
 jobs:
-  download-and-build-pdf:
+  trova-scarica-e-ottimizza:
     runs-on: ubuntu-latest
 
     steps:
@@ -23,70 +22,162 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Installa dipendenze
+      - name: Installa dipendenze di sistema e Python
         run: |
-          pip install --upgrade antenati pillow img2pdf
+          pip install --upgrade antenati pillow img2pdf playwright beautifulsoup4 requests
+          playwright install --with-deps chromium
 
-      - name: Esegui download del registro
-        run: |
-          antenati "${{ inputs.registro_url }}"
-
-      - name: Ottimizza e compila PDF (< 100MB)
+      - name: Cerca, scarica e genera i PDF
         run: |
           python - << 'EOF'
           import os
+          import re
+          import shutil
+          import subprocess
           from pathlib import Path
+          from urllib.parse import quote
+          from playwright.sync_api import sync_playwright
           from PIL import Image
           import img2pdf
 
-          # Individua la cartella generata dal tool
-          subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
-          if not subdirs:
-              raise SystemExit("Nessuna cartella di download trovata.")
+          comune = "${{ inputs.comune }}".strip()
+          anno = "${{ inputs.anno }}".strip()
+          query = f"{comune} {anno}"
 
-          cartella_registro = max(subdirs, key=lambda d: d.stat().st_mtime)
-          immagini_path = sorted(list(cartella_registro.glob("*.jpg")))
-          
-          if not immagini_path:
-              raise SystemExit("Nessuna immagine trovata.")
+          print(f"==================================================")
+          print(f"[*] Ricerca automatica per: {query}")
+          print(f"==================================================")
 
-          totale = len(immagini_path)
-          print(f"Elaborazione e compressione di {totale} pagine...")
-          
-          cartella_opt = Path("temp_ottimizzate")
-          cartella_opt.mkdir(exist_ok=True)
-          
-          files_ottimizzati = []
-          MAX_WIDTH = 1600  # Risoluzione ottima per consultazione ad alto contrasto
+          manifests_trovati = set()
 
-          for i, img_path in enumerate(immagini_path, 1):
-              with Image.open(img_path) as img:
-                  # Convertiamo in scala di grigi: dimezza istantaneamente il peso
-                  img_conv = img.convert("L")
-                  
-                  if img_conv.width > MAX_WIDTH:
-                      w_percent = MAX_WIDTH / float(img_conv.width)
-                      h_size = int(float(img_conv.height) * float(w_percent))
-                      img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
-                  
-                  out_path = cartella_opt / f"pag_{i:04d}.jpg"
-                  img_conv.save(out_path, "JPEG", quality=70, optimize=True, progressive=True)
-                  files_ottimizzati.append(str(out_path))
+          # 1. Scraping Headless per catturare tutti i manifest DAM dalla ricerca
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context(
+                  user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+              )
+              page = context.new_page()
 
-          nome_pdf = "${{ inputs.nome_file }}.pdf"
-          print(f"Compilazione PDF con img2pdf: {nome_pdf}...")
+              # Intercettiamo le chiamate e le risposte verso il DAM IIIF
+              def check_url(url):
+                  m = re.findall(r'https://dam-antenati\.cultura\.gov\.it/antenati/containers/([a-zA-Z0-9_-]+)/manifest', url)
+                  for cid in m:
+                      manifests_trovati.add(f"https://dam-antenati.cultura.gov.it/antenati/containers/{cid}/manifest")
 
-          # img2pdf incorpora i JPEG direttamente nel PDF preservando i byte esatti
-          with open(nome_pdf, "wb") as f:
-              f.write(img2pdf.convert(files_ottimizzati))
+              page.on("request", lambda req: check_url(req.url))
+              page.on("response", lambda res: check_url(res.url))
 
-          peso_mb = os.path.getsize(nome_pdf) / (1024 * 1024)
-          print(f"Completato! Dimensione finale: {peso_mb:.2f} MB")
+              url_ricerca = f"https://antenati.cultura.gov.it/search-registry/?descrizione={quote(query)}"
+              print(f"[*] Navigazione su: {url_ricerca}")
+              
+              page.goto(url_ricerca, wait_until="networkidle", timeout=60000)
+              page.wait_for_timeout(3000)
+
+              # Cerca anche nel codice HTML e nello stato Javascript iniettato
+              content = page.content()
+              matches = re.findall(r'https://dam-antenati\.cultura\.gov\.it/antenati/containers/([a-zA-Z0-9_-]+)/manifest', content)
+              for cid in matches:
+                  manifests_trovati.add(f"https://dam-antenati.cultura.gov.it/antenati/containers/{cid}/manifest")
+
+              # Se non ha caricato tutti i manifest, clicchiamo le card trovate
+              cards = page.locator("a[href*='/ark:/']").all()
+              print(f"[+] Trovati {len(cards)} registri nella pagina di ricerca.")
+              
+              for idx, card in enumerate(cards):
+                  try:
+                      card.click()
+                      page.wait_for_timeout(2500)
+                  except Exception:
+                      pass
+
+              browser.close()
+
+          manifest_list = sorted(list(manifests_trovati))
+          totale_reg = len(manifest_list)
+
+          if totale_reg == 0:
+              raise SystemExit(f"[!] Nessun registro IIIF trovato per '{query}'. Verifica la dicitura del comune.")
+
+          print(f"\n[✓] Individuati {totale_reg} registri. Inizio elaborazione sequenziale...\n")
+
+          cartella_output_pdf = Path("output_pdf")
+          cartella_output_pdf.mkdir(exist_ok=True)
+
+          # 2. Ciclo di download e compilazione per ciascun registro
+          for i, manifest_url in enumerate(manifest_list, 1):
+              print(f"--------------------------------------------------")
+              print(f"[{i}/{totale_reg}] Download del registro: {manifest_url}")
+              
+              # Eliminiamo eventuali cartelle di download precedenti
+              for d in Path(".").iterdir():
+                  if d.is_dir() and d.name not in ["output_pdf", ".github"]:
+                      shutil.rmtree(d, ignore_errors=True)
+
+              # Eseguiamo il download tramite il manifest DAM (aggira il blocco 403)
+              res = subprocess.run(["antenati", manifest_url])
+              if res.returncode != 0:
+                  print(f"[!] Errore durante il download del manifest {manifest_url}, passo al successivo.")
+                  continue
+
+              # Troviamo la cartella appena creata da antenati
+              subdirs = [d for d in Path(".").iterdir() if d.is_dir() and d.name not in ["output_pdf", ".github", "temp_opt"]]
+              if not subdirs:
+                  print("[!] Nessuna cartella trovata dopo il download.")
+                  continue
+              
+              reg_dir = max(subdirs, key=lambda d: d.stat().st_mtime)
+              immagini = sorted(list(reg_dir.glob("*.jpg")))
+              
+              if not immagini:
+                  print(f"[!] Nessuna immagine scaricata nella cartella {reg_dir.name}")
+                  continue
+
+              print(f"[*] Ottimizzazione di {len(immagini)} pagine per ridurre il peso (< 100MB)...")
+              
+              temp_opt = Path("temp_opt")
+              if temp_opt.exists():
+                  shutil.rmtree(temp_opt)
+              temp_opt.mkdir()
+
+              opt_files = []
+              MAX_WIDTH = 1600  # Risoluzione ideale per consultazione chiara a peso ridotto
+
+              for idx_img, img_path in enumerate(immagini, 1):
+                  with Image.open(img_path) as img:
+                      # Scala di grigi (L): elimina 2 canali su 3 e dimezza il peso mantenendo l'inchiostro definito
+                      img_conv = img.convert("L")
+                      
+                      if img_conv.width > MAX_WIDTH:
+                          w_pct = MAX_WIDTH / float(img_conv.width)
+                          h_size = int(float(img_conv.height) * float(w_pct))
+                          img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
+                      
+                      p_out = temp_opt / f"pag_{idx_img:04d}.jpg"
+                      img_conv.save(p_out, "JPEG", quality=72, optimize=True, progressive=True)
+                      opt_files.append(str(p_out))
+
+              # Nome del file PDF derivato dal nome della cartella del registro
+              nome_pdf_file = cartella_output_pdf / f"{reg_dir.name}.pdf"
+              print(f"[*] Compilazione PDF: {nome_pdf_file.name}...")
+
+              with open(nome_pdf_file, "wb") as f:
+                  f.write(img2pdf.convert(opt_files))
+
+              peso_mb = os.path.getsize(nome_pdf_file) / (1024 * 1024)
+              print(f"[✓] Registro completato: {nome_pdf_file.name} ({peso_mb:.2f} MB)")
+
+              # Pulizia temporanea per risparmiare spazio sul runner
+              shutil.rmtree(temp_opt, ignore_errors=True)
+              shutil.rmtree(reg_dir, ignore_errors=True)
+
+          print(f"\n==================================================")
+          print(f"[✓] Tutti i registri sono stati convertiti e posizionati in 'output_pdf/'")
+          print(f"==================================================")
           EOF
 
-      - name: Salva il PDF come Artifact scaricabile
+      - name: Salva tutti i PDF come Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.nome_file }}
-          path: ${{ inputs.nome_file }}.pdf
+          name: Registri_${{ inputs.comune }}_${{ inputs.anno }}
+          path: output_pdf/*.pdf
           retention-days: 7
