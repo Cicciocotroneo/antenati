@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       comune:
-        description: 'Comune'
+        description: 'Nome del Comune (es. Atena Lucana, Sala Consilina)'
         required: true
-        default: 'Salerno'
         type: string
       anno:
-        description: 'Anno'
+        description: 'Anno di interesse (es. 1809, 1886)'
         required: true
-        default: '1919'
         type: string
 
 jobs:
@@ -22,20 +20,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Configura Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Installa dipendenze
+      - name: Installa dipendenze e browser Chromium
         run: |
-          pip install --upgrade antenati pillow img2pdf requests
+          pip install --upgrade antenati pillow img2pdf requests playwright
+          playwright install --with-deps chromium
 
       - name: Esegui elaborazione registri
         run: |
           python scarica.py "${{ inputs.comune }}" "${{ inputs.anno }}"
 
-      - name: Carica PDF generati
+      - name: Carica PDF generati come Artifact
         uses: actions/upload-artifact@v4
         if: always()
         with:
