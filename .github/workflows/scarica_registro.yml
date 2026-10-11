@@ -1,0 +1,69 @@
+name: Scarica Registro Antenati in PDF
+
+on:
+  workflow_dispatch:
+    inputs:
+      registro_url:
+        description: 'URL della pagina del registro (es. https://antenati.cultura.gov.it/ark:/...)'
+        required: true
+        type: string
+      nome_file:
+        description: 'Nome del file PDF finale (senza estensione)'
+        required: true
+        default: 'registro_antenati'
+        type: string
+
+jobs:
+  download-and-build-pdf:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configura Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa antenati e img2pdf
+        run: |
+          pip install --upgrade antenati img2pdf
+
+      - name: Esegui download del registro
+        run: |
+          # Scarica il registro dall'URL inserito
+          antenati "${{ inputs.registro_url }}"
+
+      - name: Compila le immagini in un unico PDF
+        run: |
+          python - << 'EOF'
+          import os
+          from pathlib import Path
+          import img2pdf
+
+          # Individua la cartella generata da antenati (la più recente creata nel workspace)
+          subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
+          if not subdirs:
+              raise SystemExit("Nessuna cartella di download trovata.")
+
+          cartella_registro = max(subdirs, key=lambda d: d.stat().st_mtime)
+          print(f"Cartella trovata: {cartella_registro}")
+
+          # Prende tutti i JPG scaricati in ordine alfabetico/numerico
+          immagini = sorted(list(cartella_registro.glob("*.jpg")))
+          if not immagini:
+              raise SystemExit("Nessun file immagine JPG trovato.")
+
+          nome_pdf = "${{ inputs.nome_file }}.pdf"
+          print(f"Compilazione di {len(immagini)} pagine in {nome_pdf}...")
+
+          with open(nome_pdf, "wb") as f:
+              f.write(img2pdf.convert([str(p) for p in immagini]))
+
+          print("PDF creato con successo!")
+          EOF
+
+      - name: Salva il PDF come Artifact scaricabile
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.nome_file }}
+          path: ${{ inputs.nome_file }}.pdf
+          retention-days: 7
