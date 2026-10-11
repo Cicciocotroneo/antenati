@@ -25,20 +25,21 @@ jobs:
 
       - name: Installa dipendenze
         run: |
-          pip install --upgrade antenati pillow
+          pip install --upgrade antenati pillow img2pdf
 
       - name: Esegui download del registro
         run: |
           antenati "${{ inputs.registro_url }}"
 
-      - name: Compila e ottimizza il PDF (< 100MB)
+      - name: Ottimizza e compila PDF (< 100MB)
         run: |
           python - << 'EOF'
           import os
           from pathlib import Path
           from PIL import Image
+          import img2pdf
 
-          # Individua la directory scaricata da antenati
+          # Individua la cartella generata dal tool
           subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
           if not subdirs:
               raise SystemExit("Nessuna cartella di download trovata.")
@@ -49,39 +50,38 @@ jobs:
           if not immagini_path:
               raise SystemExit("Nessuna immagine trovata.")
 
-          print(f"Ottimizzazione di {len(immagini_path)} pagine...")
+          totale = len(immagini_path)
+          print(f"Elaborazione e compressione di {totale} pagine...")
           
           cartella_opt = Path("temp_ottimizzate")
           cartella_opt.mkdir(exist_ok=True)
           
-          immagini_ottimizzate = []
-          MAX_WIDTH = 2000  # Larghezza ideale per mantenere leggibile la grafia riducendo il peso
+          files_ottimizzati = []
+          MAX_WIDTH = 1600  # Risoluzione ottima per consultazione ad alto contrasto
 
           for i, img_path in enumerate(immagini_path, 1):
               with Image.open(img_path) as img:
-                  img_conv = img.convert("RGB")
+                  # Convertiamo in scala di grigi: dimezza istantaneamente il peso
+                  img_conv = img.convert("L")
                   
                   if img_conv.width > MAX_WIDTH:
                       w_percent = MAX_WIDTH / float(img_conv.width)
                       h_size = int(float(img_conv.height) * float(w_percent))
                       img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
                   
-                  out_path = cartella_opt / f"opt_{i:04d}.jpg"
-                  img_conv.save(out_path, "JPEG", quality=75, optimize=True)
-                  immagini_ottimizzate.append(out_path)
+                  out_path = cartella_opt / f"pag_{i:04d}.jpg"
+                  img_conv.save(out_path, "JPEG", quality=70, optimize=True, progressive=True)
+                  files_ottimizzati.append(str(out_path))
 
           nome_pdf = "${{ inputs.nome_file }}.pdf"
-          print(f"Assemblaggio PDF in corso: {nome_pdf}...")
+          print(f"Compilazione PDF con img2pdf: {nome_pdf}...")
 
-          pil_imgs = [Image.open(p) for p in immagini_ottimizzate]
-          pil_imgs[0].save(
-              nome_pdf,
-              save_all=True,
-              append_images=pil_imgs[1:]
-          )
+          # img2pdf incorpora i JPEG direttamente nel PDF preservando i byte esatti
+          with open(nome_pdf, "wb") as f:
+              f.write(img2pdf.convert(files_ottimizzati))
 
           peso_mb = os.path.getsize(nome_pdf) / (1024 * 1024)
-          print(f"PDF generato con successo! Dimensione finale: {peso_mb:.2f} MB")
+          print(f"Completato! Dimensione finale: {peso_mb:.2f} MB")
           EOF
 
       - name: Salva il PDF come Artifact scaricabile
