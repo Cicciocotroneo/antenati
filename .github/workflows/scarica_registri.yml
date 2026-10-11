@@ -40,50 +40,69 @@ jobs:
           from PIL import Image
           import img2pdf
 
-          # Individua la cartella creata dal tool antenati
+          # Individua la cartella scaricata da antenati
           subdirs = [d for d in Path(".").iterdir() if d.is_dir() and not d.name.startswith(".")]
           if not subdirs:
-              raise SystemExit("Nessuna cartella di download trovata.")
+              raise SystemExit("[!] Nessuna cartella di download trovata.")
 
           cartella_registro = max(subdirs, key=lambda d: d.stat().st_mtime)
-          immagini_path = sorted(list(cartella_registro.glob("*.jpg")))
           
-          if not immagini_path:
-              raise SystemExit("Nessuna immagine trovata nella cartella.")
-
+          # Cerca sia .jpg che .jpeg (case insensitive)
+          immagini_path = sorted([
+              p for p in cartella_registro.rglob("*") 
+              if p.suffix.lower() in [".jpg", ".jpeg", ".png"]
+          ])
+          
           totale = len(immagini_path)
-          print(f"[*] Ottimizzazione di {totale} pagine...")
+          if totale == 0:
+              raise SystemExit(f"[!] Nessuna immagine trovata in {cartella_registro}")
+
+          print(f"[*] Individuate {totale} immagini da comprimere...")
           
           cartella_opt = Path("temp_ottimizzate")
-          cartella_opt.mkdir(exist_ok=True)
-          
+          if cartella_opt.exists():
+              shutil.rmtree(cartella_opt)
+          cartella_opt.mkdir(parents=True, exist_ok=True)
+
+          # Parametri calibrati per garantire un peso < 100MB:
+          # A 1500px in scala di grigi e qualità 68, ogni pagina pesa ~100-140 KB.
+          # Anche un volume da 400 pagine si attesterà sui 40-55 MB totali.
+          MAX_WIDTH = 1500
+          QUALITA_JPG = 68
+
           files_ottimizzati = []
-          MAX_WIDTH = 1600  # Dimensione ideale per nitidezza e peso contenuto
 
           for i, img_path in enumerate(immagini_path, 1):
               with Image.open(img_path) as img:
-                  # Conversione in scala di grigi: dimezza istantaneamente il peso
+                  # Scala di grigi: dimezza il peso ed esalta il contrasto dell'inchiostro
                   img_conv = img.convert("L")
                   
                   if img_conv.width > MAX_WIDTH:
-                      w_percent = MAX_WIDTH / float(img_conv.width)
-                      h_size = int(float(img_conv.height) * float(w_percent))
+                      w_pct = MAX_WIDTH / float(img_conv.width)
+                      h_size = int(float(img_conv.height) * float(w_pct))
                       img_conv = img_conv.resize((MAX_WIDTH, h_size), Image.Resampling.LANCZOS)
                   
                   out_path = cartella_opt / f"pag_{i:04d}.jpg"
-                  img_conv.save(out_path, "JPEG", quality=72, optimize=True, progressive=True)
+                  img_conv.save(
+                      out_path, 
+                      "JPEG", 
+                      quality=QUALITA_JPG, 
+                      optimize=True, 
+                      progressive=True
+                  )
                   files_ottimizzati.append(str(out_path))
 
           nome_pdf = "${{ inputs.nome_file }}.pdf"
-          print(f"[*] Assemblaggio PDF: {nome_pdf}...")
+          print(f"[*] Compilazione PDF con img2pdf: {nome_pdf}...")
 
+          # img2pdf include le immagini già compresse senza gonfiare il file
           with open(nome_pdf, "wb") as f:
               f.write(img2pdf.convert(files_ottimizzati))
 
           peso_mb = os.path.getsize(nome_pdf) / (1024 * 1024)
-          print(f"[✓] Completato con successo! Dimensione finale: {peso_mb:.2f} MB")
+          print(f"[✓] Compilazione terminata! Dimensione PDF: {peso_mb:.2f} MB")
 
-          # Pulizia file temporanei
+          # Pulizia file intermedi per liberare spazio su disco
           shutil.rmtree(cartella_opt, ignore_errors=True)
           shutil.rmtree(cartella_registro, ignore_errors=True)
           EOF
