@@ -124,6 +124,7 @@
 
       <div class="row">
         <button class="secondary" id="btn-save-token" type="button">Salva token in questo browser</button>
+        <button class="secondary" id="btn-test-token" type="button">Verifica token</button>
         <button class="danger" id="btn-clear-token" type="button">Rimuovi token</button>
       </div>
       <p class="hint" id="token-status">Nessun token salvato.</p>
@@ -297,7 +298,7 @@ async function dispatch(){
   }catch(e){
     if(e.message === 'TOKEN_INVALID') showMsg('err','Token non valido o scaduto. Controlla il token e riprova.');
     else if(e.message === 'TOKEN_FORBIDDEN') showMsg('err','Token senza permessi sufficienti: servono Actions Read and write e Contents Read su questo repository.');
-    else if(e.message === 'NOT_FOUND') showMsg('err','Workflow non trovato: controlla che il repository e il file scarica_registri.yml esistano e che il token abbia accesso.');
+    else if(e.message === 'NOT_FOUND') showMsg('err','GitHub risponde 404: il workflow esiste, ma il token non vede questo repository privato. Controlla nel token: Repository access deve essere “Only select repositories” con <b>antenati</b> selezionato (non “Public repositories”), e Actions su <b>Read and write</b>. Poi incolla il nuovo token qui.');
     else showMsg('err','Avvio non riuscito: ' + escapeHtml(e.message));
   }finally{
     btn.disabled = false; btn.textContent = '▶ Avvia workflow';
@@ -407,6 +408,21 @@ $('btn-save-token').addEventListener('click', () => {
 $('btn-clear-token').addEventListener('click', () => {
   localStorage.removeItem(TOKEN_KEY); $('token').value = '';
   updateTokenStatus(); showMsg('info','Token rimosso.');
+});
+$('btn-test-token').addEventListener('click', async () => {
+  const token = getToken();
+  if(!token){ showMsg('warn','Incolla prima il token.'); return; }
+  showMsg('info','Verifico il token…');
+  try{
+    const res = await api(`/repos/${OWNER}/${REPO}`);
+    const json = await res.json();
+    showMsg('ok','Token OK: vede il repository <b>' + escapeHtml(json.full_name) + '</b> (privato: ' + (json.private ? 'sì' : 'no') + ', branch predefinito: ' + escapeHtml(json.default_branch || '') + '). Ora puoi avviare il workflow.');
+  }catch(e){
+    if(e.message === 'TOKEN_INVALID') showMsg('err','Token non valido o scaduto.');
+    else if(e.message === 'TOKEN_FORBIDDEN') showMsg('err','Token valido, ma senza permessi per questo repository.');
+    else if(e.message === 'NOT_FOUND') showMsg('err','Token non vede il repository <b>antenati</b>: è privato. Nel token, vai su Repository access → Only select repositories e seleziona <b>antenati</b>. Se avevi scelto “Public repositories”, quello è il problema.');
+    else showMsg('err','Verifica non riuscita: ' + escapeHtml(e.message));
+  }
 });
 $('btn-refresh').addEventListener('click', () => refreshRuns(false));
 $('btn-artifacts').addEventListener('click', async () => {
